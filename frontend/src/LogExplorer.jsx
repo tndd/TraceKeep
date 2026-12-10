@@ -34,13 +34,22 @@ import {
 
 const PAGE_SIZE = 200;
 
-function LogHistogram({ buckets, onZoom }) {
+function LogHistogram({ buckets, onZoom, collapsed, onToggle }) {
   const [hover, setHover] = useState(null);
 
   return (
-    <div className="log-hist-wrap">
+    <div className={`log-hist-wrap ${collapsed ? 'collapsed' : ''}`}>
       <div className="log-hist-head">
-        <span className="log-hist-title">時系列分布（ドラッグまたはクリックで時間帯を絞り込み）</span>
+        <button
+          type="button"
+          className="log-hist-toggle"
+          onClick={onToggle}
+          aria-expanded={!collapsed}
+          title={collapsed ? '時系列分布グラフを展開' : '時系列分布グラフを折りたたむ'}
+        >
+          {collapsed ? <ChevronRightIcon /> : <ChevronDownIcon />}
+          <span>時系列分布</span>
+        </button>
         <span className="log-hist-readout">
           {hover ? (
             <>
@@ -59,101 +68,104 @@ function LogHistogram({ buckets, onZoom }) {
                   {LEVEL_META[k].label}
                 </span>
               ))}
+              {!collapsed && <span className="log-hist-hint">ドラッグ／クリックでズーム</span>}
             </span>
           )}
         </span>
       </div>
-      <Chart
-        height={78}
-        label="ログ件数の時系列ヒストグラム"
-        draw={(s, w, h) => {
-          if (!buckets?.length) return;
-          const left = 36;
-          const right = 10;
-          const top = 6;
-          const bottom = h - 20;
-          const x = d3
-            .scaleLinear()
-            .domain([buckets[0].start, buckets[buckets.length - 1].end])
-            .range([left, w - right]);
-          const maxTotal = d3.max(buckets, b => b.total) || 1;
-          const y = d3.scaleLinear().domain([0, maxTotal]).nice(2).range([bottom, top]);
+      {!collapsed && (
+        <Chart
+          height={54}
+          label="ログ件数の時系列ヒストグラム"
+          draw={(s, w, h) => {
+            if (!buckets?.length) return;
+            const left = 34;
+            const right = 8;
+            const top = 4;
+            const bottom = h - 17;
+            const x = d3
+              .scaleLinear()
+              .domain([buckets[0].start, buckets[buckets.length - 1].end])
+              .range([left, w - right]);
+            const maxTotal = d3.max(buckets, b => b.total) || 1;
+            const y = d3.scaleLinear().domain([0, maxTotal]).nice(2).range([bottom, top]);
 
-          s.append('g')
-            .attr('class', 'axis')
-            .attr('transform', `translate(${left},0)`)
-            .call(d3.axisLeft(y).ticks(2).tickSize(-(w - left - right)))
-            .call(g => g.select('.domain').remove())
-            .selectAll('.tick line')
-            .attr('opacity', 0.14);
+            s.append('g')
+              .attr('class', 'axis')
+              .attr('transform', `translate(${left},0)`)
+              .call(d3.axisLeft(y).ticks(2).tickSize(-(w - left - right)))
+              .call(g => g.select('.domain').remove())
+              .selectAll('.tick line')
+              .attr('opacity', 0.14);
 
-          const levels = ['error', 'warn', 'info', 'telemetry'];
-          const barW = Math.max(2, (w - left - right) / buckets.length - 1.5);
+            const levels = ['error', 'warn', 'info', 'telemetry'];
+            const barW = Math.max(2, (w - left - right) / buckets.length - 1.5);
 
-          buckets.forEach((b, i) => {
-            if (!b.total) return;
-            const bx = left + (i * (w - left - right)) / buckets.length;
-            let acc = 0;
-            levels.forEach(lvl => {
-              const v = b[lvl] || 0;
-              if (!v) return;
-              const y0 = y(acc);
-              const y1 = y(acc + v);
-              acc += v;
-              s.append('rect')
-                .attr('x', bx)
-                .attr('y', y1)
-                .attr('width', barW)
-                .attr('height', Math.max(1.5, y0 - y1))
-                .attr('rx', 1)
-                .attr('fill', LEVEL_META[lvl].color)
-                .attr('opacity', 0.86);
-            });
-          });
-
-          s.append('g')
-            .attr('class', 'axis')
-            .attr('transform', `translate(0,${bottom})`)
-            .call(
-              d3
-                .axisBottom(x)
-                .ticks(w < 680 ? 4 : 7)
-                .tickFormat(ms => formatTimeMs(ms).slice(0, 8))
-            );
-
-          const brush = d3
-            .brushX()
-            .extent([
-              [left, top],
-              [w - right, bottom],
-            ])
-            .on('end', ev => {
-              if (!ev.sourceEvent) return;
-              if (!ev.selection) return;
-              const [x0, x1] = ev.selection;
-              if (x1 - x0 < 4) return;
-              const sMs = Math.round(x.invert(x0));
-              const eMs = Math.round(x.invert(x1));
-              if (eMs > sMs + 1000) onZoom?.(sMs, eMs);
+            buckets.forEach((b, i) => {
+              if (!b.total) return;
+              const bx = left + (i * (w - left - right)) / buckets.length;
+              let acc = 0;
+              levels.forEach(lvl => {
+                const v = b[lvl] || 0;
+                if (!v) return;
+                const y0 = y(acc);
+                const y1 = y(acc + v);
+                acc += v;
+                s.append('rect')
+                  .attr('x', bx)
+                  .attr('y', y1)
+                  .attr('width', barW)
+                  .attr('height', Math.max(1.5, y0 - y1))
+                  .attr('rx', 1)
+                  .attr('fill', LEVEL_META[lvl].color)
+                  .attr('opacity', 0.88);
+              });
             });
 
-          const overlay = s.append('g').attr('class', 'log-brush').call(brush);
-          overlay
-            .select('.overlay')
-            .on('pointermove', ev => {
-              const [mx] = d3.pointer(ev);
-              const idx = Math.floor(((mx - left) / Math.max(1, w - left - right)) * buckets.length);
-              setHover(buckets[Math.max(0, Math.min(buckets.length - 1, idx))] || null);
-            })
-            .on('pointerleave', () => setHover(null))
-            .on('click', ev => {
-              const [mx] = d3.pointer(ev);
-              const idx = Math.floor(((mx - left) / Math.max(1, w - left - right)) * buckets.length);
-              const b = buckets[Math.max(0, Math.min(buckets.length - 1, idx))];
-              if (b && b.end > b.start) onZoom?.(b.start, b.end);
-            });
-        }}
-      />
+            s.append('g')
+              .attr('class', 'axis')
+              .attr('transform', `translate(0,${bottom})`)
+              .call(
+                d3
+                  .axisBottom(x)
+                  .ticks(w < 680 ? 4 : 7)
+                  .tickFormat(ms => formatTimeMs(ms).slice(0, 8))
+              );
+
+            const brush = d3
+              .brushX()
+              .extent([
+                [left, top],
+                [w - right, bottom],
+              ])
+              .on('end', ev => {
+                if (!ev.sourceEvent) return;
+                if (!ev.selection) return;
+                const [x0, x1] = ev.selection;
+                if (x1 - x0 < 4) return;
+                const sMs = Math.round(x.invert(x0));
+                const eMs = Math.round(x.invert(x1));
+                if (eMs > sMs + 1000) onZoom?.(sMs, eMs);
+              });
+
+            const overlay = s.append('g').attr('class', 'log-brush').call(brush);
+            overlay
+              .select('.overlay')
+              .on('pointermove', ev => {
+                const [mx] = d3.pointer(ev);
+                const idx = Math.floor(((mx - left) / Math.max(1, w - left - right)) * buckets.length);
+                setHover(buckets[Math.max(0, Math.min(buckets.length - 1, idx))] || null);
+              })
+              .on('pointerleave', () => setHover(null))
+              .on('click', ev => {
+                const [mx] = d3.pointer(ev);
+                const idx = Math.floor(((mx - left) / Math.max(1, w - left - right)) * buckets.length);
+                const b = buckets[Math.max(0, Math.min(buckets.length - 1, idx))];
+                if (b && b.end > b.start) onZoom?.(b.start, b.end);
+              });
+          }}
+        />
+      )}
     </div>
   );
 }
@@ -399,6 +411,7 @@ export function LogExplorer({ runtime, onJumpPage }) {
   const [live, setLive] = useState(false);
   const [liveTick, setLiveTick] = useState(0);
   const [showFacets, setShowFacets] = useState(true);
+  const [histCollapsed, setHistCollapsed] = useState(false);
   const [context, setContext] = useState(null); // { anchor, radiusSec }
 
   const [data, setData] = useState(null);
@@ -842,6 +855,8 @@ export function LogExplorer({ runtime, onJumpPage }) {
       {!context && (
         <LogHistogram
           buckets={data?.histogram}
+          collapsed={histCollapsed}
+          onToggle={() => setHistCollapsed(v => !v)}
           onZoom={(sMs, eMs) => {
             setLive(false);
             setOffset(0);

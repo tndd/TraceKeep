@@ -20,6 +20,7 @@ fn copy_hash(
 ) -> io::Result<String> {
     let mut hash = Sha256::new();
     let mut buffer = [0u8; 65536];
+    let mut chunks = 0u32;
     loop {
         progress()?;
         let n = source.read(&mut buffer)?;
@@ -28,6 +29,11 @@ fn copy_hash(
         }
         hash.update(&buffer[..n]);
         target.write_all(&buffer[..n])?;
+        chunks = chunks.wrapping_add(1);
+        // Yield briefly every ~1 MiB so background archive verification never causes foreground stutters.
+        if chunks % 16 == 0 {
+            std::thread::sleep(Duration::from_millis(2));
+        }
     }
     Ok(format!("{:X}", hash.finalize()))
 }
@@ -45,7 +51,7 @@ fn compress(path: &Path, progress: &mut impl FnMut() -> io::Result<()>) -> io::R
     if !archive.exists() {
         let partial = suffix(&archive, ".partial");
         let output = File::create(&partial)?;
-        let mut gzip = GzEncoder::new(output, Compression::default());
+        let mut gzip = GzEncoder::new(output, Compression::fast());
         copy_hash(&mut source, &mut gzip, progress)?;
         gzip.finish()?.sync_all()?;
         if copy_hash(
@@ -132,6 +138,13 @@ pub fn run(options: &crate::Options) -> io::Result<()> {
         .ok_or_else(|| io::Error::other("Missing data root"))?;
     let mut previous_errors = json!([]);
     let mut count = 0;
+    // Defer the initial compression scan slightly in continuous mode so boot/startup load settles first.
+    if options.samples == 0 {
+        let startup_until = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < startup_until && !stop.exists() {
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
     while !stop.exists() {
         let mut last = Instant::now() - Duration::from_secs(15);
         let mut progress = || {

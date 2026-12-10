@@ -1,5 +1,6 @@
 param([Parameter(Mandatory=$true)][string]$LogRoot,[int]$MaxSamples=0,[string]$Module,[string]$RunId='standalone',[string]$SettingsPath)
 $ErrorActionPreference='Stop'
+try { [Diagnostics.Process]::GetCurrentProcess().PriorityClass = [Diagnostics.ProcessPriorityClass]::BelowNormal } catch {}
 . (Join-Path $PSScriptRoot 'Evidence-Core.ps1')
 . (Join-Path $PSScriptRoot 'Collection-Settings.ps1')
 . (Join-Path $PSScriptRoot 'Read-NvidiaDiagnostics.ps1')
@@ -11,7 +12,9 @@ $mutex=[Threading.Mutex]::new($false,$mutexName);$locked=$false;$owner=$null
 try {
     try {$locked=$mutex.WaitOne(0)}catch [Threading.AbandonedMutexException]{$locked=$true}
     if(-not $locked){exit 0}
-    $session=[guid]::NewGuid().ToString();$iteration=0;$hashes=@{};$next=0.0;$lastStart=$null;$missed=0L
+    $session=[guid]::NewGuid().ToString();$iteration=0;$hashes=@{};$lastStart=$null;$missed=0L
+    $staggerMap=@{storage=4500.0;dumpArchive=6500.0;werArchive=8500.0;power=6000.0;reliability=7000.0;inventory=8000.0;gpuDetails=4000.0;crashConfiguration=5000.0;diskSpace=3000.0;processes=2000.0;performance=1000.0;configurationJournal=500.0}
+    $next=if($MaxSamples -eq 0 -and $Module -and $staggerMap.ContainsKey($Module)){$staggerMap[$Module]}else{0.0}
     $clock=[Diagnostics.Stopwatch]::StartNew()
     if($Module -and -not(Test-CollectionModuleEnabled $config $Module)){exit 0}
     if($Module){$owner=[IO.FileStream]::new((Join-Path $LogRoot ('module-'+$Module+'.owner.lock')),[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)}

@@ -13,7 +13,7 @@ export function createReadClient(invoke, clock=globalThis) {
       flight.promise.then(clear,clear);
     }
     return new Promise((resolve,reject)=>{
-      const timer=clock.setTimeout(()=>reject(Error(command==='query_history'
+      const timer=clock.setTimeout(()=>reject(Error(command==='query_history'||command==='query_raw_logs'
         ?'保存ログの読み取りが時間内に完了しませんでした。再試行できます。記録処理は継続します。'
         :'最新状態の読み取りが時間内に完了しませんでした。再接続を試みています。')),timeoutMs);
       flight.promise.then(value=>{clock.clearTimeout(timer);resolve(value)},error=>{clock.clearTimeout(timer);reject(error)});

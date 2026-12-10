@@ -6,6 +6,9 @@ use tauri::{Manager,menu::{Menu,MenuItem,CheckMenuItem},tray::{TrayIconBuilder,T
 type Shared=Arc<Mutex<Monitor>>;
 static VIEW_LOCK:Mutex<()>=Mutex::new(());
 static HISTORY_BUSY:AtomicBool=AtomicBool::new(false);
+static RAW_LOGS_BUSY:AtomicBool=AtomicBool::new(false);
+struct BusyGuard(&'static AtomicBool);
+impl Drop for BusyGuard { fn drop(&mut self) { self.0.store(false,Ordering::SeqCst); } }
 // Local UI health marker for diagnosing blank or failed WebView loads. No log content.
 #[tauri::command]
 fn report_workspace_state(ready:bool,message:String,view:Option<String>)->Result<(),String>{
@@ -17,8 +20,14 @@ fn report_workspace_state(ready:bool,message:String,view:Option<String>)->Result
 #[tauri::command]
 async fn query_history(start:String,end:String,workspace:Option<bool>)->Result<Value,String>{
     if HISTORY_BUSY.swap(true,Ordering::SeqCst){return Err("記録を読み込み中です。".into());}
-    let result=tauri::async_runtime::spawn_blocking(move||if workspace.unwrap_or(false){diagnostics_core::history::query_workspace(&Sources::load()?,&start,&end)}else{diagnostics_core::history::query(&Sources::load()?,&start,&end)}).await.map_err(|e|e.to_string()).and_then(|v|v);
-    HISTORY_BUSY.store(false,Ordering::SeqCst);result
+    let _guard=BusyGuard(&HISTORY_BUSY);
+    tauri::async_runtime::spawn_blocking(move||if workspace.unwrap_or(false){diagnostics_core::history::query_workspace(&Sources::load()?,&start,&end)}else{diagnostics_core::history::query(&Sources::load()?,&start,&end)}).await.map_err(|e|e.to_string()).and_then(|v|v)
+}
+#[tauri::command]
+async fn query_raw_logs(query:diagnostics_core::raw_logs::RawLogQuery)->Result<Value,String>{
+    if RAW_LOGS_BUSY.swap(true,Ordering::SeqCst){return Err("生ログを検索中です。".into());}
+    let _guard=BusyGuard(&RAW_LOGS_BUSY);
+    tauri::async_runtime::spawn_blocking(move||diagnostics_core::raw_logs::query(&Sources::load()?,&query)).await.map_err(|e|e.to_string()).and_then(|v|v)
 }
 #[tauri::command]
 fn export_history_view(value:Value)->Result<String,String>{
@@ -111,7 +120,7 @@ fn main(){
     let Some(instance)=desktop::Instance::acquire(view).expect("Unable to register tray instance") else{return;};
     let sources=Sources::load().unwrap_or_default();
     let app=tauri::Builder::default().manage(Arc::new(Mutex::new(Monitor::new(sources)))).manage(Control::default())
-        .invoke_handler(tauri::generate_handler![get_snapshot,save_snapshot,set_sources,viewer_state,set_viewer_startup,recorder_action,open_view,query_history,export_history_view,configure_module,report_workspace_state])
+        .invoke_handler(tauri::generate_handler![get_snapshot,save_snapshot,set_sources,viewer_state,set_viewer_startup,recorder_action,open_view,query_history,query_raw_logs,export_history_view,configure_module,report_workspace_state])
         .on_window_event(|window,event|{
             if let tauri::WindowEvent::CloseRequested{api,..}=event{
                 api.prevent_close();

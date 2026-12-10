@@ -110,8 +110,6 @@ try {
         if($workers[$key].enabled){Launch-Worker $workers[$key];Start-Sleep -Milliseconds 100}else{$workers[$key].state='disabled';$workers[$key].errorCount=0}
     }
     $loopPass=0
-    $lastRuntimeSig=''
-    $lastRuntimeWrite=[DateTimeOffset]::MinValue
     while(-not (Test-Path (Join-Path $DataRoot 'STOP-ALL'))){
         $now=[DateTimeOffset]::Now
         # Single directory scan per pass instead of one scan per worker (~20x fewer directory enumerations).
@@ -156,16 +154,21 @@ try {
             }
         }
         $workerRows=@($workers.Values|ForEach-Object {@{name=$_.name;enabled=$_.enabled;backend=$_.backend;pid=if($_.process){$_.process.Id}else{$null};state=$_.state;errorCount=$_.errorCount;recentRestarts=$_.restarts.Count}})
-        $sig=($workerRows|ConvertTo-Json -Compress -Depth 4)
-        # Write at least every 4 seconds so the viewer's 10-second freshness window never expires between 4-second passes.
-        if($sig -ne $lastRuntimeSig -or ($now - $lastRuntimeWrite).TotalSeconds -ge 4){
-            $runtime=@{time=$now.ToString('o');pid=$PID;runId=$runId;logRoot=$logRoot;workers=$workerRows}
-            $temp=Join-Path $DataRoot 'runtime.tmp'
-            [IO.File]::WriteAllText($temp,($runtime|ConvertTo-Json -Depth 5),$utf8)
-            $dest=Join-Path $DataRoot 'runtime.json'
-            if(Test-Path $dest){[IO.File]::Replace($temp,$dest,(Join-Path $DataRoot 'runtime.previous.json'))}else{[IO.File]::Move($temp,$dest)}
-            $lastRuntimeSig=$sig
-            $lastRuntimeWrite=$now
+        # Write on every pass (4s cadence) with retry so timer jitter can never skip a pass and exceed the 10s freshness window.
+        $runtime=@{time=[DateTimeOffset]::Now.ToString('o');pid=$PID;runId=$runId;logRoot=$logRoot;workers=$workerRows}
+        $temp=Join-Path $DataRoot 'runtime.tmp'
+        $dest=Join-Path $DataRoot 'runtime.json'
+        $prev=Join-Path $DataRoot 'runtime.previous.json'
+        $payload=($runtime|ConvertTo-Json -Depth 5)
+        for($attempt=0;$attempt -lt 6;$attempt++){
+            try {
+                [IO.File]::WriteAllText($temp,$payload,$utf8)
+                if(Test-Path $dest){[IO.File]::Replace($temp,$dest,$prev)}else{[IO.File]::Move($temp,$dest)}
+                break
+            }catch [IO.IOException]{
+                if($attempt -eq 5){throw}
+                Start-Sleep -Milliseconds 50
+            }
         }
         $loopPass++
         Start-Sleep -Seconds $(if($loopPass -le 3){2}else{4})

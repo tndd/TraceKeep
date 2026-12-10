@@ -71,8 +71,15 @@ try {
     $cpuFile=Join-Path $logRoot ('cpu-auto-'+(Get-Date -Format yyyyMMdd)+'.jsonl');$cpuHash=(Get-FileHash $cpuFile).Hash
     Remove-Item -LiteralPath (Join-Path $dataRoot 'STOP-ALL')
     $proc.Dispose();$proc=Start-Process -FilePath $shell -ArgumentList ('-NoProfile -ExecutionPolicy Bypass -File "'+(Join-Path $testRoot 'management\Run-Recorder.ps1')+'" -DataRoot "'+$dataRoot+'"') -WindowStyle Hidden -PassThru
-    $null=$proc.Handle;Start-Sleep -Seconds 4
-    $state=Get-Content (Join-Path $dataRoot 'runtime.json') -Raw|ConvertFrom-Json;$cpuWorker=$state.workers|Where-Object name -EQ 'cpu'
+    $null=$proc.Handle
+    $deadline=(Get-Date).AddSeconds(20);$state=$null
+    do {
+        Start-Sleep -Milliseconds 500
+        $candidate=try {Get-Content (Join-Path $dataRoot 'runtime.json') -Raw -ErrorAction Stop|ConvertFrom-Json}catch{$null}
+        if($candidate -and $candidate.pid -eq $proc.Id){$state=$candidate;break}
+    }while((Get-Date) -lt $deadline -and -not $proc.HasExited)
+    if(-not $state){throw 'Disabled worker simulation did not publish runtime snapshot for new coordinator PID'}
+    $cpuWorker=$state.workers|Where-Object name -EQ 'cpu'
     if($cpuWorker.state -ne 'disabled' -or $cpuWorker.pid -or (Get-FileHash $cpuFile).Hash -ne $cpuHash){throw 'Disabled sensor worker still launched or changed logs'}
     [IO.File]::WriteAllText((Join-Path $dataRoot 'STOP-ALL'),'test stop',$utf8);if(-not $proc.WaitForExit(15000)){throw 'Disabled worker simulation did not stop'}
     Remove-Item -LiteralPath (Join-Path $dataRoot 'collection-settings.json')

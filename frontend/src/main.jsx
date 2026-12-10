@@ -92,6 +92,7 @@ function Root(){
   banners:{error,notice,clearNotice:()=>setNotice(''),viewerMessage:viewer?.message||'',warnings},
   openMini:()=>invoke?action(()=>invoke('open_view',{view:'mini'})):setNotice('簡易モニターはデスクトップアプリで開けます。'),
   close:()=>invoke?window.__TAURI__.window.getCurrentWindow().close():setNotice('ブラウザ表示です。記録処理に影響しません。'),
+  queryRawLogs:invoke?query=>read('query_raw_logs',{query},25000):null,
   exportData:value=>action(async()=>'保存先: '+await invoke('export_history_view',{value})),
   control:mode=>{if(mode==='stop'&&!confirm('記録を停止します。停止中の診断情報は収集されません。続けますか？'))return;action(()=>invoke('recorder_action',{action:mode}));},
   startup:enabled=>action(()=>invoke('set_viewer_startup',{enabled})),

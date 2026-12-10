@@ -2,10 +2,34 @@
 use serde_json::{json, Value};
 use crate::machine_dir;
 
+fn read_runtime_file(path: &std::path::Path) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    #[cfg(windows)]
+    use std::os::windows::fs::OpenOptionsExt;
+    for attempt in 0..8 {
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(windows)]
+        options.share_mode(7); // FILE_SHARE_READ | WRITE | DELETE across atomic Replace
+        match options.open(path).and_then(|mut f| {
+            let mut bytes = Vec::new();
+            f.read_to_end(&mut bytes)?;
+            Ok(bytes)
+        }) {
+            Ok(bytes) => return Ok(bytes),
+            Err(e) if attempt < 7 && matches!(e.raw_os_error(), Some(5 | 32 | 33)) => {
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Err("Failed to read runtime snapshot".into())
+}
+
 pub fn read_coordinator() -> Value {
     let root=machine_dir();
-    let runtime=std::fs::read(root.join("runtime.json"))
-        .map_err(|e|e.to_string()).and_then(|bytes|serde_json::from_slice::<Value>(&bytes).map_err(|e|e.to_string()))
+    let runtime=read_runtime_file(&root.join("runtime.json"))
+        .and_then(|bytes|serde_json::from_slice::<Value>(&bytes).map_err(|e|e.to_string()))
         .unwrap_or_else(|e|json!({"error":e}));
     let age=runtime["time"].as_str().and_then(|t|chrono::DateTime::parse_from_rfc3339(t).ok())
         .map(|t|(chrono::Utc::now()-t.with_timezone(&chrono::Utc)).num_seconds());

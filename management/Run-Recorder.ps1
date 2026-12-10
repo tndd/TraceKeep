@@ -147,7 +147,8 @@ try {
         }
         $workerRows=@($workers.Values|ForEach-Object {@{name=$_.name;enabled=$_.enabled;backend=$_.backend;pid=if($_.process){$_.process.Id}else{$null};state=$_.state;errorCount=$_.errorCount;recentRestarts=$_.restarts.Count}})
         $sig=($workerRows|ConvertTo-Json -Compress -Depth 4)
-        if($sig -ne $lastRuntimeSig -or ($now - $lastRuntimeWrite).TotalSeconds -ge 10){
+        # Write at least every 4 seconds so the viewer's 10-second freshness window never expires between 4-second passes.
+        if($sig -ne $lastRuntimeSig -or ($now - $lastRuntimeWrite).TotalSeconds -ge 4){
             $runtime=@{time=$now.ToString('o');pid=$PID;runId=$runId;logRoot=$logRoot;workers=$workerRows}
             $temp=Join-Path $DataRoot 'runtime.tmp'
             [IO.File]::WriteAllText($temp,($runtime|ConvertTo-Json -Depth 5),$utf8)

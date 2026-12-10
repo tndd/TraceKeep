@@ -45,6 +45,10 @@ test('CPU/GPU comparison modes render real bins and empty data without crashing'
     await click('イベント0');
     const trace=document.querySelector('svg[aria-label="共通時間軸のセンサー記録"]');
     assert.ok(trace && trace.textContent.includes('基板 +12V'));
+    assert.equal(document.querySelector('button[aria-label="トレイに格納"]'),null);
+    await click('収集設定');
+    assert.ok(document.querySelector('.stream-status-list'));
+    assert.equal(document.querySelector('.coverage-raw'),null);
    }
    await act(()=>root.unmount());root=null;
   }

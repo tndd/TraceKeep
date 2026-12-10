@@ -7,16 +7,21 @@ use std::{
     time::{Duration, Instant},
 };
 
-const FIELDS: &str = "temperature.gpu,utilization.gpu,power.draw,power.limit,fan.speed,clocks.gr,clocks.mem,pstate,clocks_event_reasons.hw_thermal_slowdown,clocks_event_reasons.hw_power_brake_slowdown,clocks_event_reasons.sw_thermal_slowdown,clocks_event_reasons.sw_power_cap,clocks_event_reasons_counters.hw_power_brake_slowdown,clocks_event_reasons_counters.hw_thermal_slowdown,clocks_event_reasons_counters.sw_thermal_slowdown,clocks_event_reasons_counters.sw_power_cap";
-const HEADERS: [&str; 16] = [
+const FIELDS: &str = "temperature.gpu,utilization.gpu,power.draw,power.draw.instant,power.limit,fan.speed,clocks.gr,clocks.mem,pstate,pcie.link.gen.current,pcie.link.width.current,memory.used,clocks_event_reasons.hw_slowdown,clocks_event_reasons.hw_thermal_slowdown,clocks_event_reasons.hw_power_brake_slowdown,clocks_event_reasons.sw_thermal_slowdown,clocks_event_reasons.sw_power_cap,clocks_event_reasons_counters.hw_power_brake_slowdown,clocks_event_reasons_counters.hw_thermal_slowdown,clocks_event_reasons_counters.sw_thermal_slowdown,clocks_event_reasons_counters.sw_power_cap";
+const HEADERS: [&str; 21] = [
     "temperatureC",
     "loadPercent",
     "powerW",
+    "instantPowerW",
     "powerLimitW",
     "fanPercent",
     "graphicsMHz",
     "memoryMHz",
     "pstate",
+    "pcieLinkGen",
+    "pcieLinkWidth",
+    "memoryUsedMiB",
+    "hwSlowdown",
     "hwThermalSlowdown",
     "hwPowerBrakeSlowdown",
     "swThermalSlowdown",
@@ -294,9 +299,14 @@ mod tests {
     use super::*;
     #[test]
     fn gpu_csv_keeps_string_counters_nulls_and_multiple_devices() {
-        let line="50, 42, 100.5, 200, [N/A], 2400, 8000, P0, Not Active, Not Active, Not Active, Active, 18446744073709551615, 0, [Not Supported], 123";
+        let line="50, 42, 100.5, 112.25, 200, [N/A], 2400, 8000, P0, 4, 8, 1272, Not Active, Not Active, Not Active, Not Active, Active, 18446744073709551615, 0, [Not Supported], 123";
         let rows = gpu_rows(&format!("{line}\r\n{line}\n")).unwrap();
         assert_eq!(rows.as_array().unwrap().len(), 2);
+        assert_eq!(rows[0]["instantPowerW"], "112.25");
+        assert_eq!(rows[0]["pcieLinkGen"], "4");
+        assert_eq!(rows[0]["pcieLinkWidth"], "8");
+        assert_eq!(rows[0]["memoryUsedMiB"], "1272");
+        assert_eq!(rows[0]["hwSlowdown"], "Not Active");
         assert_eq!(rows[0]["hwPowerBrakeMicroseconds"], "18446744073709551615");
         assert!(rows[0]["fanPercent"].is_null());
         assert_eq!(

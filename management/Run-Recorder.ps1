@@ -14,18 +14,18 @@ $utf8=[Text.UTF8Encoding]::new($false)
 . (Join-Path $codeRoot 'collectors\Log-Storage.ps1')
 $collection=Get-CollectionSettings $DataRoot
 $intervals=@{cpu=2000;board=2000;activity=2000}
+if(Test-Path (Join-Path $DataRoot 'collection-settings.json')){foreach($name in @('cpu','board','activity')){$intervals[$name]=1000*$collection.modules[$name].intervalSeconds}}
 $configuration=Join-Path $DataRoot 'recorder-settings.json'
 if(Test-Path -LiteralPath $configuration){
     $settings=Get-Content -Encoding UTF8 -LiteralPath $configuration -Raw|ConvertFrom-Json
     foreach($name in @('cpu','board','activity')){
         if($null -ne $settings.intervalMilliseconds.$name){
             $value=[int]$settings.intervalMilliseconds.$name
-            if($value -lt 1000 -or $value -gt 5000){throw "Invalid sampling interval for $name (1000..5000 ms)"}
+            if($value -lt 500 -or $value -gt 5000){throw "Invalid sampling interval for $name (500..5000 ms)"}
             $intervals[$name]=$value
         }
     }
 }
-if(Test-Path (Join-Path $DataRoot 'collection-settings.json')){foreach($name in @('cpu','board','activity')){$intervals[$name]=1000*$collection.modules[$name].intervalSeconds}}
 function Record-Controller($value) {
     $value.time=[DateTimeOffset]::Now.ToString('o')
     $path=Join-Path $logRoot ('coordinator-'+(Get-Date -Format yyyyMMdd)+'.jsonl')

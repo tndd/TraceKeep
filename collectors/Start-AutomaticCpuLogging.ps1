@@ -1,4 +1,4 @@
-param([int]$MaxSamples = 0, [switch]$Probe, [string]$LogRoot, [string]$LibraryDirectory, [ValidateRange(1000,5000)][int]$IntervalMilliseconds=2000)
+param([int]$MaxSamples = 0, [switch]$Probe, [string]$LogRoot, [string]$LibraryDirectory, [ValidateRange(500,5000)][int]$IntervalMilliseconds=2000)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'Log-Storage.ps1')
 $root = $LogRoot

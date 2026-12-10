@@ -199,8 +199,8 @@ impl Options {
             .map(|s| s.parse::<u64>())
             .transpose()
             .map_err(|_| "Invalid sampling interval")?;
-        if interval_ms.is_some_and(|v| module != "activity" || !(1000..=5000).contains(&v)) {
-            return Err("Activity interval must be 1000..5000 ms".into());
+        if interval_ms.is_some_and(|v| module != "activity" || !(500..=5000).contains(&v)) {
+            return Err("Activity interval must be 500..5000 ms".into());
         }
         Ok(Self {
             interval_ms,

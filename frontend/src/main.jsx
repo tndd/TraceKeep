@@ -77,7 +77,7 @@ function Root(){
    setNotice(typeof result==='string'?result:'操作が完了しました。');
    if(invoke){
     const [s,v]=await Promise.all([read('get_snapshot'),read('viewer_state')]);
-    setStatus(s);setViewer(v);
+    setStatus({recorder:s.recorder});setViewer(v);
    }
   }catch(e){setNotice(String(e));}
   finally{setBusy(false);}

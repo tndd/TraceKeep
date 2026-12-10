@@ -2,7 +2,7 @@
 use crate::{Sources,machine_dir};
 use chrono::{DateTime,Utc,Local};
 use serde_json::{json,Value};
-use std::{collections::{BTreeMap,BTreeSet,VecDeque},fs,io::{Read,BufRead,BufReader},path::Path};
+use std::{collections::{BTreeMap,BTreeSet,VecDeque},io::{Read,BufRead,BufReader},path::Path};
 const FILE_LIMIT:u64=512*1024*1024;
 const ROW_LIMIT:usize=100_000;
 const OUTPUT_LIMIT:usize=32*1024*1024;
@@ -55,7 +55,7 @@ fn query_view(sources:&Sources,start:&str,end:&str,workspace:bool)->Result<Value
         handles.into_iter().map(|h|h.join().expect("stream reader panicked")).collect()
     });
     for (key,stream) in loaded { streams.insert(key,stream); }
-    let read_json=|name:&str|fs::read(machine_dir().join(name)).ok().and_then(|x|serde_json::from_slice::<Value>(&x).ok()).unwrap_or(Value::Null);
+    let read_json=|name:&str|crate::recorder_status::read_snapshot_file(&machine_dir().join(name)).ok().and_then(|x|serde_json::from_slice::<Value>(&x).ok()).unwrap_or(Value::Null);
     Ok(json!({"schemaVersion":1,"start":start,"end":end,"queriedAt":Utc::now().to_rfc3339(),"streams":streams,"settings":read_json("collection-settings.json"),"coverage":read_json("coverage.json"),"crashConfiguration":read_json("crash-configuration.json"),"sources":sources}))
 }
 // Presentation transport only. Files and the full CLI query remain unchanged.
@@ -196,6 +196,7 @@ fn read_stream_with_limits(root:&Path,prefix:&str,a:i64,b:i64,file_limit:u64,row
 }
 #[cfg(test)]mod tests{
  use super::*;
+ use std::fs;
  use std::io::Write;
  use flate2::{write::GzEncoder,Compression};
  #[test]fn range_fast_path_keeps_reference_baselines_and_malformed_diagnostics(){

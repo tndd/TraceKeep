@@ -2,7 +2,7 @@
 use serde_json::{json, Value};
 use crate::machine_dir;
 
-fn read_runtime_file(path: &std::path::Path) -> Result<Vec<u8>, String> {
+pub(crate) fn read_snapshot_file(path: &std::path::Path) -> Result<Vec<u8>, String> {
     use std::io::Read;
     #[cfg(windows)]
     use std::os::windows::fs::OpenOptionsExt;
@@ -23,12 +23,12 @@ fn read_runtime_file(path: &std::path::Path) -> Result<Vec<u8>, String> {
             Err(e) => return Err(e.to_string()),
         }
     }
-    Err("Failed to read runtime snapshot".into())
+    Err("Failed to read snapshot file".into())
 }
 
 pub fn read_coordinator() -> Value {
     let root=machine_dir();
-    let runtime=read_runtime_file(&root.join("runtime.json"))
+    let runtime=read_snapshot_file(&root.join("runtime.json"))
         .and_then(|bytes|serde_json::from_slice::<Value>(&bytes).map_err(|e|e.to_string()))
         .unwrap_or_else(|e|json!({"error":e}));
     let age=runtime["time"].as_str().and_then(|t|chrono::DateTime::parse_from_rfc3339(t).ok())

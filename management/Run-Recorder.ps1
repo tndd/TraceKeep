@@ -61,24 +61,33 @@ function Launch-Worker($w) {
     Record-Controller @{event='worker-start';worker=$w.name;pid=$w.process.Id;backend=$w.backend}
 }
 function Read-LastJsonLine([string]$Path) {
-    $fs = [IO.FileStream]::new($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+    $fs = [IO.FileStream]::new($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, ([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
     try {
         $len = $fs.Length
         if ($len -le 0) { return $null }
-        $readLen = [int][Math]::Min($len, 65536L)
-        [void]$fs.Seek($len - $readLen, [IO.SeekOrigin]::Begin)
-        $buf = New-Object byte[] $readLen
-        $offset = 0
-        while ($offset -lt $readLen) {
-            $n = $fs.Read($buf, $offset, $readLen - $offset)
-            if ($n -le 0) { break }
-            $offset += $n
+        $window = 65536L
+        $maxWindow = 8388608L
+        while ($true) {
+            $readLen = [int][Math]::Min($len, $window)
+            [void]$fs.Seek($len - $readLen, [IO.SeekOrigin]::Begin)
+            $buf = New-Object byte[] $readLen
+            $offset = 0
+            while ($offset -lt $readLen) {
+                $n = $fs.Read($buf, $offset, $readLen - $offset)
+                if ($n -le 0) { break }
+                $offset += $n
+            }
+            $text = [Text.Encoding]::UTF8.GetString($buf, 0, $offset).TrimEnd("`r", "`n")
+            $idx = $text.LastIndexOf("`n")
+            if ($idx -lt 0 -and $readLen -lt $len -and $window -lt $maxWindow) {
+                $window = [Math]::Min($maxWindow, $window * 4L)
+                continue
+            }
+            $line = if ($idx -ge 0) { $text.Substring($idx + 1) } else { $text }
+            $line = $line.TrimStart([char]0xFEFF)
+            if (-not $line) { return $null }
+            return ($line | ConvertFrom-Json)
         }
-        $text = [Text.Encoding]::UTF8.GetString($buf, 0, $offset).TrimEnd("`r", "`n")
-        $idx = $text.LastIndexOf("`n")
-        $line = if ($idx -ge 0) { $text.Substring($idx + 1) } else { $text }
-        if (-not $line) { return $null }
-        return ($line | ConvertFrom-Json)
     } finally {
         $fs.Dispose()
     }
@@ -132,13 +141,14 @@ try {
                 if($w.lastFilePath -ne $file.FullName -or $w.lastWriteTicks -ne $wt -or $w.lastFileLength -ne $fl){
                     try {
                         $row=Read-LastJsonLine $file.FullName
-                        $w.cachedErrorCount=if($row){@($row.errors).Count}else{0}
+                        $w.cachedErrorCount=if($row -and $null -ne $row.errors){@($row.errors).Count}else{0}
                         $w.cachedUnreadable=$false
+                        # Cache only successful reads so transient sharing/write races self-heal on the next pass.
+                        $w.lastFilePath=$file.FullName;$w.lastWriteTicks=$wt;$w.lastFileLength=$fl
                     }catch{
                         $w.cachedErrorCount=1
                         $w.cachedUnreadable=$true
                     }
-                    $w.lastFilePath=$file.FullName;$w.lastWriteTicks=$wt;$w.lastFileLength=$fl
                 }
                 $w.errorCount=$w.cachedErrorCount
                 if($w.cachedUnreadable){$w.state='unreadable-evidence'}

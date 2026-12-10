@@ -26,10 +26,31 @@ pub(crate) fn read_snapshot_file(path: &std::path::Path) -> Result<Vec<u8>, Stri
     Err("Failed to read snapshot file".into())
 }
 
+fn parse_snapshot(path: &std::path::Path) -> Result<Value, String> {
+    read_snapshot_file(path)
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).map_err(|e| e.to_string()))
+}
+
+fn read_json_snapshot(path: &std::path::Path) -> Result<Value, String> {
+    let mut last_err = String::new();
+    for attempt in 0..4 {
+        match parse_snapshot(path) {
+            Ok(v) => return Ok(v),
+            Err(e) => {
+                last_err = e;
+                if attempt < 3 {
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                }
+            }
+        }
+    }
+    Err(last_err)
+}
+
 pub fn read_coordinator() -> Value {
     let root=machine_dir();
-    let runtime=read_snapshot_file(&root.join("runtime.json"))
-        .and_then(|bytes|serde_json::from_slice::<Value>(&bytes).map_err(|e|e.to_string()))
+    let runtime=read_json_snapshot(&root.join("runtime.json"))
+        .or_else(|e| parse_snapshot(&root.join("runtime.previous.json")).map_err(|_| e))
         .unwrap_or_else(|e|json!({"error":e}));
     let age=runtime["time"].as_str().and_then(|t|chrono::DateTime::parse_from_rfc3339(t).ok())
         .map(|t|(chrono::Utc::now()-t.with_timezone(&chrono::Utc)).num_seconds());

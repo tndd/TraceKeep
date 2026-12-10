@@ -3,7 +3,6 @@ import * as d3 from 'd3';
 import {
   MagnifyingGlassIcon,
   XMarkIcon,
-  ArrowDownTrayIcon,
   ArrowPathIcon,
   ChevronRightIcon,
   ChevronDownIcon,
@@ -393,7 +392,7 @@ function LogInspector({ entry, onClose, onFilterToken, onContext, onJumpPage }) 
   );
 }
 
-export function LogExplorer({ runtime, onJumpPage }) {
+export function LogExplorer({ runtime, onJumpPage, exportRef }) {
   const { E, raw } = useData();
   const baseStartIso = raw.start;
   const baseEndIso = raw.end;
@@ -616,7 +615,7 @@ export function LogExplorer({ runtime, onJumpPage }) {
     }
   };
 
-  const exportVisible = () => {
+  const exportVisible = useCallback(() => {
     const payload = {
       exportedAt: new Date().toISOString(),
       query: effectiveQuery,
@@ -635,7 +634,13 @@ export function LogExplorer({ runtime, onJumpPage }) {
     a.download = 'tracekeep-raw-logs.json';
     a.click();
     URL.revokeObjectURL(url);
-  };
+  }, [effectiveQuery, data?.totalMatched, data?.entries, runtime.native, runtime.exportData]);
+
+  useEffect(() => {
+    if (!exportRef) return;
+    exportRef.current = exportVisible;
+    return () => { exportRef.current = null; };
+  }, [exportRef, exportVisible]);
 
   const entries = data?.entries || [];
   const totalMatched = data?.totalMatched ?? 0;
@@ -718,16 +723,6 @@ export function LogExplorer({ runtime, onJumpPage }) {
             >
               <ArrowPathIcon className={loading ? 'spin' : ''} />
               更新
-            </button>
-            <button
-              type="button"
-              className="button compact"
-              disabled={!entries.length}
-              onClick={exportVisible}
-              title="表示中のログをJSONで保存"
-            >
-              <ArrowDownTrayIcon />
-              書き出し
             </button>
           </div>
         </div>

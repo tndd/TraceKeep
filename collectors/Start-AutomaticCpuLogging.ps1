@@ -1,5 +1,6 @@
 param([int]$MaxSamples = 0, [switch]$Probe, [string]$LogRoot, [string]$LibraryDirectory, [ValidateRange(500,5000)][int]$IntervalMilliseconds=2000)
 $ErrorActionPreference = 'Stop'
+try { [Diagnostics.Process]::GetCurrentProcess().PriorityClass = [Diagnostics.ProcessPriorityClass]::BelowNormal } catch {}
 . (Join-Path $PSScriptRoot 'Log-Storage.ps1')
 $root = $LogRoot
 if (-not $root) { $root = Join-Path $PSScriptRoot 'sensor-logs' }
@@ -10,7 +11,9 @@ $mutex = [Threading.Mutex]::new($false, 'Global\Codex-AutomaticCpuLogging-202610
 $locked = $false
 $computer = $null
 $writer = $null
+$progressWriter = $null
 $day = ''
+$progressDay = ''
 $sample = 0
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 if (-not ([Security.Principal.WindowsPrincipal]::new($identity)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
@@ -35,11 +38,23 @@ try {
     $computer.IsCpuEnabled = $true
     # CPU only: do not change fan control or add a second motherboard/SMART poller.
     $session = [guid]::NewGuid().ToString()
-    if(-not $Probe){Write-DiagnosticProgress $root 'cpu' $session $sample $writer -Stage 'initializing'}
+    function Write-CpuProgress([string]$Stage='collecting') {
+        if ($Probe) { return }
+        $pToday = Get-Date -Format 'yyyyMMdd'
+        if ($pToday -ne $script:progressDay -or $null -eq $script:progressWriter) {
+            Close-DiagnosticLogWriter $script:progressWriter
+            $script:progressWriter = $null
+            $script:progressWriter = Open-DiagnosticLogWriter (Join-Path $root "progress-cpu-$pToday.jsonl")
+            $script:progressDay = $pToday
+        }
+        $row = @{time=[DateTimeOffset]::Now.ToString('o');session=$session;sequence=$sample;stage=$Stage;monotonicTicks=[Diagnostics.Stopwatch]::GetTimestamp();monotonicFrequency=[Diagnostics.Stopwatch]::Frequency;previousCommit=if($writer){$writer.lastCommit}else{$null}}
+        Write-DiagnosticLogLine $script:progressWriter ($row | ConvertTo-Json -Compress -Depth 6)
+    }
+    Write-CpuProgress 'initializing'
     $computer.Open()
     while (-not (Test-Path -LiteralPath (Join-Path $root 'STOP-CPU'))) {
         $clock = [Diagnostics.Stopwatch]::StartNew()
-        if(-not $Probe){Write-DiagnosticProgress $root 'cpu' $session $sample $writer}
+        Write-CpuProgress 'collecting'
         $readings = @($computer.Hardware | ForEach-Object { Collect-Sensors $_ })
         $temperatures = @($readings | Where-Object { $_.type -eq 'Temperature' -and $_.value -gt 0 -and $_.value -lt 150 })
         if ($temperatures.Count -eq 0) { throw 'No usable CPU temperature was obtained. Automatic CPU logging has not been verified.' }
@@ -69,6 +84,7 @@ try {
     Write-Error $_ -ErrorAction Continue
     exit 1
 } finally {
+    Close-DiagnosticLogWriter $progressWriter
     Close-DiagnosticLogWriter $writer
     if ($computer) { $computer.Close() }
     if ($locked) { $mutex.ReleaseMutex() }

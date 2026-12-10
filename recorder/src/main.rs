@@ -251,6 +251,39 @@ fn interval(settings: &Value, module: &str) -> Result<Option<Duration>, String> 
     Ok(Some(Duration::from_secs(seconds)))
 }
 
+#[cfg(windows)]
+fn lower_process_priority(module: &str) {
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentProcess, SetPriorityClass, BELOW_NORMAL_PRIORITY_CLASS, IDLE_PRIORITY_CLASS,
+    };
+    let class = if module == "maintenance" {
+        IDLE_PRIORITY_CLASS
+    } else {
+        BELOW_NORMAL_PRIORITY_CLASS
+    };
+    unsafe {
+        let _ = SetPriorityClass(GetCurrentProcess(), class);
+    }
+}
+#[cfg(not(windows))]
+fn lower_process_priority(_module: &str) {}
+
+fn initial_stagger(module: &str, interval: Duration) -> Duration {
+    let ms = match module {
+        "configurationJournal" => 500,
+        "performance" => 1500,
+        "processes" => 2500,
+        "diskSpace" => 3500,
+        "gpuDetails" => 4500,
+        "crashConfiguration" => 5500,
+        "power" => 6500,
+        "reliability" => 7500,
+        "inventory" => 8500,
+        _ => 1000,
+    };
+    Duration::from_millis(ms).min(interval / 2)
+}
+
 fn advance(due: Duration, finished: Duration, interval: Duration) -> (Duration, u64) {
     let mut next = due + interval;
     let missed = if next < finished {
@@ -280,11 +313,22 @@ fn record_loop(
         options.run_id.clone(),
     );
     let clock = Instant::now();
-    let mut due = Duration::ZERO;
+    let stagger = if options.samples == 0 {
+        initial_stagger(&options.module, interval)
+    } else {
+        Duration::ZERO
+    };
+    let mut due = stagger;
     let mut last = None;
     let mut sequence = 0u64;
     let mut missed = 0u64;
     let stop = options.logs.join("STOP-EXTENDED");
+    while clock.elapsed() < due && !stop.exists() {
+        std::thread::sleep(
+            due.saturating_sub(clock.elapsed())
+                .min(Duration::from_millis(200)),
+        );
+    }
     while !stop.exists() {
         let start = clock.elapsed();
         let started = now();
@@ -347,6 +391,7 @@ fn record_loop(
 
 #[cfg(windows)]
 fn run(options: &Options) -> Result<(), String> {
+    lower_process_priority(&options.module);
     let settings: Value = serde_json::from_slice(
         &storage::read_shared(&options.settings, 262144).map_err(|e| e.to_string())?,
     )
@@ -456,6 +501,22 @@ mod tests {
                 Duration::from_secs(15)
             ),
             (Duration::from_secs(45), 2)
+        );
+        // Stagger keeps periodic modules out of phase across intervals and sleep resumes.
+        let power_offset = initial_stagger("power", Duration::from_secs(300));
+        let inv_offset = initial_stagger("inventory", Duration::from_secs(1800));
+        assert!(power_offset > Duration::ZERO && power_offset < Duration::from_secs(10));
+        assert_ne!(power_offset, inv_offset);
+        assert_eq!(
+            advance(
+                power_offset,
+                Duration::from_secs(600),
+                Duration::from_secs(300)
+            )
+            .0
+            .as_millis()
+                % 300_000,
+            power_offset.as_millis()
         );
     }
     #[test]

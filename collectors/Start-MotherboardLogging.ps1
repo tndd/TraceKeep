@@ -1,5 +1,6 @@
 param([int]$MaxSamples = 0, [string]$LogRoot, [string]$LibraryDirectory, [ValidateRange(500,5000)][int]$IntervalMilliseconds=2000)
 $ErrorActionPreference = 'Stop'
+try { [Diagnostics.Process]::GetCurrentProcess().PriorityClass = [Diagnostics.ProcessPriorityClass]::BelowNormal } catch {}
 . (Join-Path $PSScriptRoot 'Log-Storage.ps1')
 if (-not $LogRoot) { $LogRoot = Join-Path $PSScriptRoot 'sensor-logs' }
 if (-not $LibraryDirectory) { $LibraryDirectory = Join-Path $PSScriptRoot 'library' }
@@ -10,7 +11,9 @@ $mutex = [Threading.Mutex]::new($false, 'Global\Codex-MotherboardLogging-2026101
 $locked = $false
 $computer = $null
 $writer = $null
+$progressWriter = $null
 $day = ''
+$progressDay = ''
 $sequence = 0
 $session = [guid]::NewGuid().ToString()
 $uptime = [Diagnostics.Stopwatch]::StartNew()
@@ -27,7 +30,6 @@ function Read-BoardHardware($hardware) {
             id=$sensor.Identifier.ToString(); index=$sensor.Index; name=$sensor.Name
             type=$sensor.SensorType.ToString(); value=$value; available=($null -ne $value)
             time=$sampleTime; hardwareReadMs=$timer.ElapsedMilliseconds
-            labelQuality='Library label; board-specific wiring not independently verified'
         }
     }
     foreach ($sub in $hardware.SubHardware) { Read-BoardHardware $sub }
@@ -42,11 +44,22 @@ try {
     # Never load GUI settings or call SetDefault/SetSoftware on a control.
     $computer = [LibreHardwareMonitor.Hardware.Computer]::new()
     $computer.IsMotherboardEnabled = $true
-    Write-DiagnosticProgress $LogRoot 'board' $session $sequence $writer -Stage 'initializing'
+    function Write-BoardProgress([string]$Stage='collecting') {
+        $pToday = Get-Date -Format 'yyyyMMdd'
+        if ($pToday -ne $script:progressDay -or $null -eq $script:progressWriter) {
+            Close-DiagnosticLogWriter $script:progressWriter
+            $script:progressWriter = $null
+            $script:progressWriter = Open-DiagnosticLogWriter (Join-Path $LogRoot "progress-board-$pToday.jsonl")
+            $script:progressDay = $pToday
+        }
+        $row = @{time=[DateTimeOffset]::Now.ToString('o');session=$session;sequence=$sequence;stage=$Stage;monotonicTicks=[Diagnostics.Stopwatch]::GetTimestamp();monotonicFrequency=[Diagnostics.Stopwatch]::Frequency;previousCommit=if($writer){$writer.lastCommit}else{$null}}
+        Write-DiagnosticLogLine $script:progressWriter ($row | ConvertTo-Json -Compress -Depth 6)
+    }
+    Write-BoardProgress 'initializing'
     $computer.Open()
     while (-not (Test-Path -LiteralPath (Join-Path $LogRoot 'STOP-BOARD'))) {
         $timer = [Diagnostics.Stopwatch]::StartNew()
-        Write-DiagnosticProgress $LogRoot 'board' $session $sequence $writer
+        Write-BoardProgress 'collecting'
         $readings = @($computer.Hardware | ForEach-Object { Read-BoardHardware $_ })
         $usable = @($readings | Where-Object { $_.hardwareType -eq 'SuperIO' -and $_.available -and $_.type -in @('Voltage','Temperature','Fan') })
         if (-not $usable.Count) { throw 'No usable SuperIO voltage, temperature or fan sensors were obtained.' }
@@ -54,6 +67,7 @@ try {
             schemaVersion=1; time=[DateTimeOffset]::Now.ToString('o'); session=$session
             sequence=$sequence; monotonicMs=$uptime.ElapsedMilliseconds; sampleDurationMs=$timer.ElapsedMilliseconds
             libraryVersion=$computer.GetType().Assembly.GetName().Version.ToString()
+            labelQuality='Library label; board-specific wiring not independently verified'
             sensors=$readings
         }
         $today = Get-Date -Format 'yyyyMMdd'
@@ -76,6 +90,7 @@ try {
     Write-Error $_ -ErrorAction Continue
     exit 1
 } finally {
+    Close-DiagnosticLogWriter $progressWriter
     Close-DiagnosticLogWriter $writer
     if ($computer) { $computer.Close() }
     if ($locked) { $mutex.ReleaseMutex() }

@@ -44,6 +44,15 @@ fn run()->Result<i32,String>{
         if args.len()!=3{return Err("Use: pcdiag history START_RFC3339 END_RFC3339 (at most two hours)".into());}
         println!("{}",if command=="workspace-history"{diagnostics_core::history::query_workspace(&Sources::load()?,&args[1],&args[2])?}else{diagnostics_core::history::query(&Sources::load()?,&args[1],&args[2])?});return Ok(0);
     }
+    if command=="raw-logs" {
+        if args.len()<3 || args.len()>4{return Err("Use: pcdiag raw-logs START_RFC3339 END_RFC3339 [SEARCH]".into());}
+        let q=diagnostics_core::raw_logs::RawLogQuery{
+            start:args[1].clone(),end:args[2].clone(),streams:vec![],levels:vec![],
+            search:args.get(3).cloned().unwrap_or_default(),include_providers:vec![],exclude_providers:vec![],
+            exclude_powershell:true,sort:"desc".into(),offset:0,limit:200,
+        };
+        println!("{}",diagnostics_core::raw_logs::query(&Sources::load()?,&q)?);return Ok(0);
+    }
     #[cfg(windows)]
     if command=="tray" {
         use diagnostics_core::desktop;
@@ -60,6 +69,7 @@ fn run()->Result<i32,String>{
     }
     if ["help","--help","-h"].contains(&command){
         println!("pcdiag history START_RFC3339 END_RFC3339  (read-only JSON, at most two hours)");
+        println!("pcdiag raw-logs START_RFC3339 END_RFC3339 [SEARCH]  (Datadog-style filtered raw log query)");
         println!("pcdiag tray [--mini|--full|--tray]\npcdiag tray startup on|off|status\nWindow X keeps recording in the tray. Tray Exit stops recording (UAC) before exiting.");
         println!("pcdiag config show\npcdiag config enable|disable MODULE\npcdiag config interval MODULE SECONDS\npcdiag coverage\nConfiguration changes restart a running recorder; existing logs are retained.");
         println!("pcdiag status [--json]\npcdiag watch [--json]\npcdiag logs\npcdiag export\npcdiag doctor [--json]\npcdiag evidence\npcdiag incidents\npcdiag install --legacy-activity-root PATH\npcdiag upgrade\npcdiag start | stop | restart | rollback\n\nThe GUI is optional. Control/install/upgrade commands require an Administrator terminal.\nExit codes: 0 success, 1 command failure, 2 stale/missing/error streams.");return Ok(0);

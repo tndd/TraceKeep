@@ -1,5 +1,6 @@
 param([Parameter(Mandatory=$true)][string]$LogRoot,[int]$MaxPasses=0)
 $ErrorActionPreference='Stop'
+try { [Diagnostics.Process]::GetCurrentProcess().PriorityClass = [Diagnostics.ProcessPriorityClass]::Idle } catch {}
 . (Join-Path $PSScriptRoot 'Evidence-Core.ps1')
 $dataRoot=Split-Path $LogRoot
 $mutex=[Threading.Mutex]::new($false,'Global\PCDiagnostics-LogMaintenance-v1');$locked=$false;$owner=$null

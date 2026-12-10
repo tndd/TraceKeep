@@ -1,5 +1,6 @@
 param([string]$DataRoot = (Join-Path $env:ProgramData 'PCDiagnostics'))
 $ErrorActionPreference = 'Stop'
+try { [Diagnostics.Process]::GetCurrentProcess().PriorityClass = [Diagnostics.ProcessPriorityClass]::BelowNormal } catch {}
 $codeRoot = Split-Path $PSScriptRoot
 $logRoot = Join-Path $DataRoot 'logs'
 $library = Join-Path $codeRoot 'library'
@@ -51,9 +52,36 @@ function Launch-Worker($w) {
     $w.process=Start-Process -FilePath $shell -ArgumentList $args -WindowStyle Hidden -PassThru
     }
     $null=$w.process.Handle
+    try {
+        $w.process.PriorityClass = if($w.name -eq 'maintenance'){[Diagnostics.ProcessPriorityClass]::Idle}else{[Diagnostics.ProcessPriorityClass]::BelowNormal}
+    } catch {}
     $w.started=[DateTimeOffset]::Now
     $w.state='starting'
+    $w.lastFilePath=$null;$w.lastWriteTicks=0L;$w.lastFileLength=-1L;$w.cachedErrorCount=0;$w.cachedUnreadable=$false
     Record-Controller @{event='worker-start';worker=$w.name;pid=$w.process.Id;backend=$w.backend}
+}
+function Read-LastJsonLine([string]$Path) {
+    $fs = [IO.FileStream]::new($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+    try {
+        $len = $fs.Length
+        if ($len -le 0) { return $null }
+        $readLen = [int][Math]::Min($len, 65536L)
+        [void]$fs.Seek($len - $readLen, [IO.SeekOrigin]::Begin)
+        $buf = New-Object byte[] $readLen
+        $offset = 0
+        while ($offset -lt $readLen) {
+            $n = $fs.Read($buf, $offset, $readLen - $offset)
+            if ($n -le 0) { break }
+            $offset += $n
+        }
+        $text = [Text.Encoding]::UTF8.GetString($buf, 0, $offset).TrimEnd("`r", "`n")
+        $idx = $text.LastIndexOf("`n")
+        $line = if ($idx -ge 0) { $text.Substring($idx + 1) } else { $text }
+        if (-not $line) { return $null }
+        return ($line | ConvertFrom-Json)
+    } finally {
+        $fs.Dispose()
+    }
 }
 try {
     try {$locked=$mutex.WaitOne(0)} catch [Threading.AbandonedMutexException] {$locked=$true}
@@ -65,18 +93,23 @@ try {
     foreach($entry in @(@('cpu','Start-AutomaticCpuLogging.ps1','cpu-auto-'),@('board','Start-MotherboardLogging.ps1','board-auto-'),@('activity','Start-ContinuousDiagnostics.ps1','activity-'),@('evidence','Start-EvidenceLogging.ps1','evidence-'),@('extended','Start-ExtendedLogging.ps1','extended-'),@('maintenance','Start-LogMaintenance.ps1','maintenance-'))){
         $workers[$entry[0]]=@{name=$entry[0];script=(Join-Path $codeRoot ('collectors\'+$entry[1]));prefix=$entry[2];process=$null;started=[DateTimeOffset]::Now;restarts=@();retryAt=[DateTimeOffset]::Now;state='starting'}
         $workers[$entry[0]].enabled=($entry[0] -in @('evidence','extended','maintenance') -or $collection.modules[$entry[0]].enabled)
-        if($workers[$entry[0]].enabled){Launch-Worker $workers[$entry[0]]}else{$workers[$entry[0]].state='disabled';$workers[$entry[0]].errorCount=0}
+        if($workers[$entry[0]].enabled){Launch-Worker $workers[$entry[0]];Start-Sleep -Milliseconds 100}else{$workers[$entry[0]].state='disabled';$workers[$entry[0]].errorCount=0}
     }
     foreach($name in Get-IsolatedCollectionModules){
         $key='module-'+$name
         $workers[$key]=@{name=$key;module=$name;script=(Join-Path $codeRoot 'collectors\Start-ExtendedLogging.ps1');prefix=($key+'-');process=$null;started=[DateTimeOffset]::Now;restarts=@();retryAt=[DateTimeOffset]::Now;state='starting';enabled=(Test-CollectionModuleEnabled $collection $name)}
-        if($workers[$key].enabled){Launch-Worker $workers[$key]}else{$workers[$key].state='disabled';$workers[$key].errorCount=0}
+        if($workers[$key].enabled){Launch-Worker $workers[$key];Start-Sleep -Milliseconds 100}else{$workers[$key].state='disabled';$workers[$key].errorCount=0}
     }
+    $loopPass=0
+    $lastRuntimeSig=''
+    $lastRuntimeWrite=[DateTimeOffset]::MinValue
     while(-not (Test-Path (Join-Path $DataRoot 'STOP-ALL'))){
         $now=[DateTimeOffset]::Now
+        # Single directory scan per pass instead of one scan per worker (~20x fewer directory enumerations).
+        $allLogs=@(Get-ChildItem -LiteralPath $logRoot -Filter '*.jsonl' -File -ErrorAction SilentlyContinue)
         foreach($w in $workers.Values){
             if(-not $w.enabled){continue}
-            $file=Get-ChildItem -LiteralPath $logRoot -Filter ($w.prefix+'*.jsonl')|Sort-Object LastWriteTimeUtc -Descending|Select-Object -First 1
+            $file=$allLogs|Where-Object {$_.Name.StartsWith($w.prefix,[StringComparison]::OrdinalIgnoreCase)}|Sort-Object LastWriteTimeUtc -Descending|Select-Object -First 1
             $age=if($file){($now.UtcDateTime-$file.LastWriteTimeUtc).TotalSeconds}else{$null}
             $elapsed=($now-$w.started).TotalSeconds
             $alive=$w.process -and -not $w.process.HasExited
@@ -95,15 +128,36 @@ try {
             # Do not replace waiting/cooldown with a stale error row: that would
             # reset retryAt on every pass and prevent recovery indefinitely.
             if($alive -and ($w.name -in @('evidence','extended','maintenance') -or $w.module) -and $file){
-                try {$row=Get-Content -Encoding UTF8 -LiteralPath $file.FullName -Tail 1|ConvertFrom-Json;$w.errorCount=@($row.errors).Count;if($w.errorCount){$w.state='recording-with-errors'}}catch{$w.state='unreadable-evidence';$w.errorCount=1}
+                $wt=$file.LastWriteTimeUtc.Ticks;$fl=$file.Length
+                if($w.lastFilePath -ne $file.FullName -or $w.lastWriteTicks -ne $wt -or $w.lastFileLength -ne $fl){
+                    try {
+                        $row=Read-LastJsonLine $file.FullName
+                        $w.cachedErrorCount=if($row){@($row.errors).Count}else{0}
+                        $w.cachedUnreadable=$false
+                    }catch{
+                        $w.cachedErrorCount=1
+                        $w.cachedUnreadable=$true
+                    }
+                    $w.lastFilePath=$file.FullName;$w.lastWriteTicks=$wt;$w.lastFileLength=$fl
+                }
+                $w.errorCount=$w.cachedErrorCount
+                if($w.cachedUnreadable){$w.state='unreadable-evidence'}
+                elseif($w.errorCount){$w.state='recording-with-errors'}
             }
         }
-        $runtime=@{time=$now.ToString('o');pid=$PID;runId=$runId;logRoot=$logRoot;workers=@($workers.Values|ForEach-Object {@{name=$_.name;enabled=$_.enabled;backend=$_.backend;pid=if($_.process){$_.process.Id}else{$null};state=$_.state;errorCount=$_.errorCount;recentRestarts=$_.restarts.Count}})}
-        $temp=Join-Path $DataRoot 'runtime.tmp'
-        [IO.File]::WriteAllText($temp,($runtime|ConvertTo-Json -Depth 5),$utf8)
-        $dest=Join-Path $DataRoot 'runtime.json'
-        if(Test-Path $dest){[IO.File]::Replace($temp,$dest,(Join-Path $DataRoot 'runtime.previous.json'))}else{[IO.File]::Move($temp,$dest)}
-        Start-Sleep -Seconds 2
+        $workerRows=@($workers.Values|ForEach-Object {@{name=$_.name;enabled=$_.enabled;backend=$_.backend;pid=if($_.process){$_.process.Id}else{$null};state=$_.state;errorCount=$_.errorCount;recentRestarts=$_.restarts.Count}})
+        $sig=($workerRows|ConvertTo-Json -Compress -Depth 4)
+        if($sig -ne $lastRuntimeSig -or ($now - $lastRuntimeWrite).TotalSeconds -ge 10){
+            $runtime=@{time=$now.ToString('o');pid=$PID;runId=$runId;logRoot=$logRoot;workers=$workerRows}
+            $temp=Join-Path $DataRoot 'runtime.tmp'
+            [IO.File]::WriteAllText($temp,($runtime|ConvertTo-Json -Depth 5),$utf8)
+            $dest=Join-Path $DataRoot 'runtime.json'
+            if(Test-Path $dest){[IO.File]::Replace($temp,$dest,(Join-Path $DataRoot 'runtime.previous.json'))}else{[IO.File]::Move($temp,$dest)}
+            $lastRuntimeSig=$sig
+            $lastRuntimeWrite=$now
+        }
+        $loopPass++
+        Start-Sleep -Seconds $(if($loopPass -le 3){2}else{4})
     }
 } finally {
     if($locked){

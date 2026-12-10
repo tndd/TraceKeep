@@ -1,5 +1,6 @@
 param([Parameter(Mandatory=$true)][string]$LogRoot,[int]$MaxSamples=0,[string]$SettingsPath)
 $ErrorActionPreference='Stop'
+try { [Diagnostics.Process]::GetCurrentProcess().PriorityClass = [Diagnostics.ProcessPriorityClass]::BelowNormal } catch {}
 . (Join-Path $PSScriptRoot 'Evidence-Core.ps1')
 . (Join-Path $PSScriptRoot 'Collection-Settings.ps1')
 $dataRoot=Split-Path $LogRoot
@@ -26,7 +27,6 @@ try {
         $timer=[Diagnostics.Stopwatch]::StartNew();$errors=@();$recovery=@()
         if([DateTimeOffset]::Now -ge $nextEvents){
             foreach($channel in $channels){
-                Add-EvidenceRecord $LogRoot 'evidence' @{time=[DateTimeOffset]::Now.ToString('o');event='collecting-events';channel=$channel;errors=$errors}
                 try {$recovery+=Sync-EvidenceChannel $LogRoot $stateRoot $channel}catch{$errors+=@{channel=$channel;error=$_.Exception.Message}}
             }
             $lastRecovery=$recovery;$lastEventErrors=$errors;$nextEvents=[DateTimeOffset]::Now.AddSeconds($config.modules.events.intervalSeconds)

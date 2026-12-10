@@ -25,9 +25,9 @@ function Invoke-DiagnosticProcess {
 
 function Read-NvidiaDiagnostics {
     param([string]$Executable)
-    $fields = 'temperature.gpu,utilization.gpu,power.draw,power.limit,fan.speed,clocks.gr,clocks.mem,pstate,clocks_event_reasons.hw_thermal_slowdown,clocks_event_reasons.hw_power_brake_slowdown,clocks_event_reasons.sw_thermal_slowdown,clocks_event_reasons.sw_power_cap,clocks_event_reasons_counters.hw_power_brake_slowdown,clocks_event_reasons_counters.hw_thermal_slowdown,clocks_event_reasons_counters.sw_thermal_slowdown,clocks_event_reasons_counters.sw_power_cap'
+    $fields = 'temperature.gpu,utilization.gpu,power.draw,power.draw.instant,power.limit,fan.speed,clocks.gr,clocks.mem,pstate,pcie.link.gen.current,pcie.link.width.current,memory.used,clocks_event_reasons.hw_slowdown,clocks_event_reasons.hw_thermal_slowdown,clocks_event_reasons.hw_power_brake_slowdown,clocks_event_reasons.sw_thermal_slowdown,clocks_event_reasons.sw_power_cap,clocks_event_reasons_counters.hw_power_brake_slowdown,clocks_event_reasons_counters.hw_thermal_slowdown,clocks_event_reasons_counters.sw_thermal_slowdown,clocks_event_reasons_counters.sw_power_cap'
     $output = Invoke-DiagnosticProcess $Executable "--query-gpu=$fields --format=csv,noheader,nounits"
-    $headers = @('temperatureC','loadPercent','powerW','powerLimitW','fanPercent','graphicsMHz','memoryMHz','pstate','hwThermalSlowdown','hwPowerBrakeSlowdown','swThermalSlowdown','swPowerCap','hwPowerBrakeMicroseconds','hwThermalMicroseconds','swThermalMicroseconds','swPowerCapMicroseconds')
+    $headers = @('temperatureC','loadPercent','powerW','instantPowerW','powerLimitW','fanPercent','graphicsMHz','memoryMHz','pstate','pcieLinkGen','pcieLinkWidth','memoryUsedMiB','hwSlowdown','hwThermalSlowdown','hwPowerBrakeSlowdown','swThermalSlowdown','swPowerCap','hwPowerBrakeMicroseconds','hwThermalMicroseconds','swThermalMicroseconds','swPowerCapMicroseconds')
     foreach ($row in @($output -split '[\r\n]+' | Where-Object { $_.Trim() } | ConvertFrom-Csv -Header $headers)) {
         $unsupported = @()
         foreach ($property in $row.PSObject.Properties) {

@@ -39,6 +39,16 @@ test('CPU/GPU comparison modes render real bins and empty data without crashing'
     else assert.match(chart.textContent,/未取得/);
     await click('負荷・電圧との関係');assert.ok(document.querySelector('svg[aria-label="負荷と温度の関係・周辺分布"]'));
     await click('分布の推移');assert.ok(document.querySelector('svg[aria-label="20分ごとの分布推移"]'));
+    assert.equal(document.querySelectorAll('svg[aria-label="20分ごとの分布推移"] circle[cx="NaN"]').length,0);
+   }
+   if(populated){
+    await click('イベント0');
+    const trace=document.querySelector('svg[aria-label="共通時間軸のセンサー記録"]');
+    assert.ok(trace && trace.textContent.includes('基板 +12V'));
+    assert.equal(document.querySelector('button[aria-label="トレイに格納"]'),null);
+    await click('収集設定');
+    assert.ok(document.querySelector('.stream-status-list'));
+    assert.equal(document.querySelector('.coverage-raw'),null);
    }
    await act(()=>root.unmount());root=null;
   }

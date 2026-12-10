@@ -48,7 +48,7 @@ impl Sources {
 fn millis(time: &str) -> Option<i64> { DateTime::parse_from_rfc3339(time).ok().map(|t| t.timestamp_millis()) }
 fn row_time(row: &Value) -> Option<i64> { millis(row.get("time")?.as_str()?) }
 fn sensor(row: &Value, id: &str) -> Value {
-    row["sensors"].as_array().and_then(|s| s.iter().find(|v| v["id"] == id)).map(|v| v["value"].clone()).unwrap_or(Value::Null)
+    row["sensors"].as_array().and_then(|s| s.iter().find(|v| v["id"] == id && v["available"] != false)).map(|v| v["value"].clone()).unwrap_or(Value::Null)
 }
 fn numeric(value: &Value) -> Value {
     if value.is_number() { return value.clone(); }
@@ -61,7 +61,7 @@ fn compact(kind: &str, row: &Value) -> Value {
         "board" => {
             for (key, id) in [("v12","voltage/0"),("v5","voltage/1"),("v33","voltage/8"),("vrm","temperature/2"),("fan","fan/0")] { point[key] = sensor(row,&format!("/lpc/nct6687d/0/{id}")); }
         }
-        "activity" => { let gpu = &row["gpu"][0]; point["gpuTemp"] = numeric(&gpu["temperatureC"]); point["gpuPower"] = numeric(&gpu["powerW"]); point["cpuLoad"] = row["cpuLoadPercent"].clone(); point["gpu"] = gpu.clone(); }
+        "activity" => { let gpu = &row["gpu"][0]; point["gpuTemp"] = numeric(&gpu["temperatureC"]); point["gpuPower"] = numeric(&gpu["powerW"]); point["gpuInstantPower"] = numeric(&gpu["instantPowerW"]); point["pcieLinkGen"] = numeric(&gpu["pcieLinkGen"]); point["pcieLinkWidth"] = numeric(&gpu["pcieLinkWidth"]); point["cpuLoad"] = row["cpuLoadPercent"].clone(); point["gpu"] = gpu.clone(); }
         _ => {}
     }
     point
@@ -174,6 +174,13 @@ mod tests {
         assert_eq!(state["streams"]["cpu"]["state"],"stale");assert_eq!(state["streams"]["board"]["state"],"missing");assert_eq!(state["streams"]["events"]["state"],"archive");
     }
     #[test] fn unavailable_numeric_is_not_zero() {assert_eq!(numeric(&json!("N/A")),Value::Null);assert_eq!(numeric(&json!("0")),json!(0.0));}
+    #[test] fn unavailable_sensor_and_extended_gpu_fields() {
+        let row=json!({"time":Utc::now().to_rfc3339(),"sensors":[{"id":"/amdcpu/0/temperature/2","value":75.0,"available":false}]});
+        assert_eq!(compact("cpu",&row)["cpuTemp"],Value::Null);
+        let act=json!({"time":Utc::now().to_rfc3339(),"cpuLoadPercent":12,"gpu":[{"temperatureC":"48","powerW":"30.5","instantPowerW":"45.2","pcieLinkGen":"4","pcieLinkWidth":"8"}]});
+        let c=compact("activity",&act);
+        assert_eq!(c["gpuInstantPower"],json!(45.2));assert_eq!(c["pcieLinkGen"],json!(4.0));assert_eq!(c["pcieLinkWidth"],json!(8.0));
+    }
     #[test] fn complete_samples_survive_rotation() {
         let dir=Fixture::new();let a=dir.0.join("board-auto-1.jsonl");fs::write(&a,format!("{}\n",json!({"time":Utc::now().to_rfc3339(),"sequence":1}))).unwrap();
         let mut reader=LogReader::new(dir.0.clone(),"board-auto-");reader.update();fs::rename(&a,dir.0.join("archived.txt")).unwrap();

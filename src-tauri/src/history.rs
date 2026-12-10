@@ -2,7 +2,7 @@
 use crate::{Sources,machine_dir};
 use chrono::{DateTime,Utc,Local};
 use serde_json::{json,Value};
-use std::{collections::{BTreeMap,VecDeque},fs,io::{Read,BufRead,BufReader},path::Path};
+use std::{collections::{BTreeMap,BTreeSet,VecDeque},io::{Read,BufRead,BufReader},path::Path};
 const FILE_LIMIT:u64=512*1024*1024;
 const ROW_LIMIT:usize=100_000;
 const OUTPUT_LIMIT:usize=32*1024*1024;
@@ -37,16 +37,25 @@ fn query_view(sources:&Sources,start:&str,end:&str,workspace:bool)->Result<Value
     let b=DateTime::parse_from_rfc3339(end).map_err(|_|"Invalid end timestamp")?.timestamp_millis();
     if b<=a||b-a>7_200_000{return Err("Select a positive range of at most two hours".into());}
     let mut streams=BTreeMap::new();
-    for (key,prefix,sensor) in [("cpu","cpu-auto-",true),("board","board-auto-",true),("activity","activity-",false),("events","events-",false),("performance","detail-performance-",false),("processes","detail-processes-",false),("reliability","detail-reliability-",false),("diskSpace","detail-diskSpace-",false),("inventory","detail-inventory-",false),("power","detail-power-",false),("gpuDetails","detail-gpuDetails-",false),("storage","storage-",false),("configurationJournal","detail-configurationJournal-",false),("crashConfigurationHistory","detail-crashConfiguration-",false),("collectorHealth","extended-",false),("cpuProgress","progress-cpu-",true),("boardProgress","progress-board-",true),("activityProgress","progress-activity-",false)]{
-        if workspace && !matches!(key,"cpu"|"board"|"activity"|"events"|"performance"|"processes"|"gpuDetails"|"storage") {
-            streams.insert(key,json!({"rows":[],"projection":"not needed by workspace; full records available through pcdiag history"}));
-            continue;
+    let specs=[("cpu","cpu-auto-",true),("board","board-auto-",true),("activity","activity-",false),("events","events-",false),("performance","detail-performance-",false),("processes","detail-processes-",false),("reliability","detail-reliability-",false),("diskSpace","detail-diskSpace-",false),("inventory","detail-inventory-",false),("power","detail-power-",false),("gpuDetails","detail-gpuDetails-",false),("storage","storage-",false),("configurationJournal","detail-configurationJournal-",false),("crashConfigurationHistory","detail-crashConfiguration-",false),("collectorHealth","extended-",false),("cpuProgress","progress-cpu-",true),("boardProgress","progress-board-",true),("activityProgress","progress-activity-",false)];
+    let loaded:Vec<(&'static str,Value)>=std::thread::scope(|scope|{
+        let mut handles=Vec::new();
+        for (key,prefix,sensor) in specs {
+            if workspace && !matches!(key,"cpu"|"board"|"activity"|"events"|"performance"|"processes"|"gpuDetails"|"storage") {
+                streams.insert(key,json!({"rows":[],"projection":"not needed by workspace; full records available through pcdiag history"}));
+                continue;
+            }
+            let root=if sensor{sources.sensor_root.as_path()}else{sources.activity_root.as_path()};
+            handles.push(scope.spawn(move||{
+                let mut stream=read_stream(root,prefix,a,b);
+                if workspace { project_workspace(key,&mut stream); }
+                (key,stream)
+            }));
         }
-        let mut stream=read_stream(if sensor{&sources.sensor_root}else{&sources.activity_root},prefix,a,b);
-        if workspace { project_workspace(key,&mut stream); }
-        streams.insert(key,stream);
-    }
-    let read_json=|name:&str|fs::read(machine_dir().join(name)).ok().and_then(|x|serde_json::from_slice::<Value>(&x).ok()).unwrap_or(Value::Null);
+        handles.into_iter().map(|h|h.join().expect("stream reader panicked")).collect()
+    });
+    for (key,stream) in loaded { streams.insert(key,stream); }
+    let read_json=|name:&str|crate::recorder_status::read_snapshot_file(&machine_dir().join(name)).ok().and_then(|x|serde_json::from_slice::<Value>(&x).ok()).unwrap_or(Value::Null);
     Ok(json!({"schemaVersion":1,"start":start,"end":end,"queriedAt":Utc::now().to_rfc3339(),"streams":streams,"settings":read_json("collection-settings.json"),"coverage":read_json("coverage.json"),"crashConfiguration":read_json("crash-configuration.json"),"sources":sources}))
 }
 // Presentation transport only. Files and the full CLI query remain unchanged.
@@ -63,8 +72,40 @@ fn project_workspace(key:&str,stream:&mut Value){
         }
         // A later failed GPU query must not hide the last successful XML sample.
         if key=="gpuDetails"{rows.retain(|r|r["result"]["data"]["xml"].is_string());}
+        if key=="events" {
+            // Pre-aggregate repetitive PowerShell records per minute for the dashboard
+            // transport without altering raw logs or non-PowerShell events.
+            let mut seen:BTreeSet<(String,i64,String)>=BTreeSet::new();
+            let mut groups:BTreeMap<(String,String,i64,i64,i64),(usize,i64,i64)>=BTreeMap::new();
+            let mut out:Vec<Value>=Vec::with_capacity(rows.len().min(4096));
+            for mut row in rows.drain(..) {
+                let provider=row["provider"].as_str().unwrap_or("").to_owned();
+                if !provider.contains("PowerShell") { out.push(row); continue; }
+                let channel=row["channel"].as_str().unwrap_or("").to_owned();
+                let record_id=row["recordId"].as_i64().unwrap_or(0);
+                let time_str=row["time"].as_str().unwrap_or("").to_owned();
+                if !seen.insert((channel.clone(),record_id,time_str.clone())) { continue; }
+                let Some(ts)=DateTime::parse_from_rfc3339(&time_str).ok().map(|t|t.timestamp_millis()) else { out.push(row); continue; };
+                let gkey=(channel,provider,row["id"].as_i64().unwrap_or(0),row["level"].as_i64().unwrap_or(0),ts.div_euclid(60_000));
+                if let Some((idx,first_ts,last_ts))=groups.get_mut(&gkey) {
+                    let target=&mut out[*idx];
+                    let count=target["aggregatedCount"].as_u64().unwrap_or(1)+1;
+                    target["aggregatedCount"]=json!(count);
+                    if ts<*first_ts { *first_ts=ts; target["time"]=json!(time_str); }
+                    if ts>*last_ts { *last_ts=ts; target["lastTime"]=row["time"].clone(); }
+                } else {
+                    let idx=out.len();
+                    let time_val=row["time"].clone();
+                    row["aggregatedCount"]=json!(1u64);
+                    row["lastTime"]=time_val;
+                    out.push(row);
+                    groups.insert(gkey,(idx,ts,ts));
+                }
+            }
+            *rows=out;
+        }
         let before=rows.len();
-        let keep=match key{"processes"=>2,"gpuDetails"=>1,_=>original};
+        let keep=match key{"processes"=>2,"gpuDetails"=>1,_=>before};
         if before>keep {rows.drain(..before-keep);}
         if matches!(key,"cpu"|"board") {
             let mut catalog=Vec::new();let mut indices=BTreeMap::new();
@@ -155,6 +196,7 @@ fn read_stream_with_limits(root:&Path,prefix:&str,a:i64,b:i64,file_limit:u64,row
 }
 #[cfg(test)]mod tests{
  use super::*;
+ use std::fs;
  use std::io::Write;
  use flate2::{write::GzEncoder,Compression};
  #[test]fn range_fast_path_keeps_reference_baselines_and_malformed_diagnostics(){
@@ -180,6 +222,16 @@ fn read_stream_with_limits(root:&Path,prefix:&str,a:i64,b:i64,file_limit:u64,row
   assert_eq!(process["sampleSummary"]["count"],3);assert_eq!(process["sampleSummary"]["maxGap"],90.);
   let mut gpu=json!({"rows":[{"result":{"data":{"xml":"<synthetic/>"}}},{"result":{"status":"unavailable"}}]});
   project_workspace("gpuDetails",&mut gpu);assert_eq!(gpu["rows"][0]["result"]["data"]["xml"],"<synthetic/>");
+  let mut events=json!({"rows":[
+   {"time":"2026-01-01T00:00:01Z","channel":"PS","recordId":1,"provider":"Microsoft-Windows-PowerShell","id":4103,"level":4,"xml":null},
+   {"time":"2026-01-01T00:00:01Z","channel":"PS","recordId":1,"provider":"Microsoft-Windows-PowerShell","id":4103,"level":4,"xml":null},
+   {"time":"2026-01-01T00:00:15Z","channel":"PS","recordId":2,"provider":"Microsoft-Windows-PowerShell","id":4103,"level":4,"xml":null},
+   {"time":"2026-01-01T00:00:10Z","channel":"System","recordId":9,"provider":"Microsoft-Windows-Kernel-Power","id":41,"level":1,"xml":"<Event/>"}
+  ]});
+  project_workspace("events",&mut events);
+  assert_eq!(events["availableRows"],4);assert_eq!(events["returnedRows"],2);
+  assert_eq!(events["rows"][0]["aggregatedCount"],2);assert_eq!(events["rows"][0]["lastTime"],"2026-01-01T00:00:15Z");
+  assert_eq!(events["rows"][1]["id"],41);
  }
  fn gzip(path:&Path,bytes:&[u8]) {
   let mut encoder=GzEncoder::new(fs::File::create(path).unwrap(),Compression::default());

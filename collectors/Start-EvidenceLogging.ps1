@@ -26,7 +26,12 @@ try {
     while(-not(Test-Path -LiteralPath (Join-Path $LogRoot 'STOP-EVIDENCE'))){
         $timer=[Diagnostics.Stopwatch]::StartNew();$errors=@();$recovery=@()
         if([DateTimeOffset]::Now -ge $nextEvents){
+            $progressClock=[Diagnostics.Stopwatch]::StartNew()
             foreach($channel in $channels){
+                if($progressClock.Elapsed.TotalSeconds -ge 20){
+                    Add-EvidenceRecord $LogRoot 'evidence' @{time=[DateTimeOffset]::Now.ToString('o');event='collecting-events';channel=$channel;errors=$errors}
+                    $progressClock.Restart()
+                }
                 try {$recovery+=Sync-EvidenceChannel $LogRoot $stateRoot $channel}catch{$errors+=@{channel=$channel;error=$_.Exception.Message}}
             }
             $lastRecovery=$recovery;$lastEventErrors=$errors;$nextEvents=[DateTimeOffset]::Now.AddSeconds($config.modules.events.intervalSeconds)

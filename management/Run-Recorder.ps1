@@ -15,18 +15,18 @@ $utf8=[Text.UTF8Encoding]::new($false)
 . (Join-Path $codeRoot 'collectors\Log-Storage.ps1')
 $collection=Get-CollectionSettings $DataRoot
 $intervals=@{cpu=2000;board=2000;activity=2000}
+if(Test-Path (Join-Path $DataRoot 'collection-settings.json')){foreach($name in @('cpu','board','activity')){$intervals[$name]=1000*$collection.modules[$name].intervalSeconds}}
 $configuration=Join-Path $DataRoot 'recorder-settings.json'
 if(Test-Path -LiteralPath $configuration){
     $settings=Get-Content -Encoding UTF8 -LiteralPath $configuration -Raw|ConvertFrom-Json
     foreach($name in @('cpu','board','activity')){
         if($null -ne $settings.intervalMilliseconds.$name){
             $value=[int]$settings.intervalMilliseconds.$name
-            if($value -lt 1000 -or $value -gt 5000){throw "Invalid sampling interval for $name (1000..5000 ms)"}
+            if($value -lt 500 -or $value -gt 5000){throw "Invalid sampling interval for $name (500..5000 ms)"}
             $intervals[$name]=$value
         }
     }
 }
-if(Test-Path (Join-Path $DataRoot 'collection-settings.json')){foreach($name in @('cpu','board','activity')){$intervals[$name]=1000*$collection.modules[$name].intervalSeconds}}
 function Record-Controller($value) {
     $value.time=[DateTimeOffset]::Now.ToString('o')
     $path=Join-Path $logRoot ('coordinator-'+(Get-Date -Format yyyyMMdd)+'.jsonl')
@@ -61,24 +61,33 @@ function Launch-Worker($w) {
     Record-Controller @{event='worker-start';worker=$w.name;pid=$w.process.Id;backend=$w.backend}
 }
 function Read-LastJsonLine([string]$Path) {
-    $fs = [IO.FileStream]::new($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+    $fs = [IO.FileStream]::new($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, ([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
     try {
         $len = $fs.Length
         if ($len -le 0) { return $null }
-        $readLen = [int][Math]::Min($len, 65536L)
-        [void]$fs.Seek($len - $readLen, [IO.SeekOrigin]::Begin)
-        $buf = New-Object byte[] $readLen
-        $offset = 0
-        while ($offset -lt $readLen) {
-            $n = $fs.Read($buf, $offset, $readLen - $offset)
-            if ($n -le 0) { break }
-            $offset += $n
+        $window = 65536L
+        $maxWindow = 8388608L
+        while ($true) {
+            $readLen = [int][Math]::Min($len, $window)
+            [void]$fs.Seek($len - $readLen, [IO.SeekOrigin]::Begin)
+            $buf = New-Object byte[] $readLen
+            $offset = 0
+            while ($offset -lt $readLen) {
+                $n = $fs.Read($buf, $offset, $readLen - $offset)
+                if ($n -le 0) { break }
+                $offset += $n
+            }
+            $text = [Text.Encoding]::UTF8.GetString($buf, 0, $offset).TrimEnd("`r", "`n")
+            $idx = $text.LastIndexOf("`n")
+            if ($idx -lt 0 -and $readLen -lt $len -and $window -lt $maxWindow) {
+                $window = [Math]::Min($maxWindow, $window * 4L)
+                continue
+            }
+            $line = if ($idx -ge 0) { $text.Substring($idx + 1) } else { $text }
+            $line = $line.TrimStart([char]0xFEFF)
+            if (-not $line) { return $null }
+            return ($line | ConvertFrom-Json)
         }
-        $text = [Text.Encoding]::UTF8.GetString($buf, 0, $offset).TrimEnd("`r", "`n")
-        $idx = $text.LastIndexOf("`n")
-        $line = if ($idx -ge 0) { $text.Substring($idx + 1) } else { $text }
-        if (-not $line) { return $null }
-        return ($line | ConvertFrom-Json)
     } finally {
         $fs.Dispose()
     }
@@ -132,13 +141,14 @@ try {
                 if($w.lastFilePath -ne $file.FullName -or $w.lastWriteTicks -ne $wt -or $w.lastFileLength -ne $fl){
                     try {
                         $row=Read-LastJsonLine $file.FullName
-                        $w.cachedErrorCount=if($row){@($row.errors).Count}else{0}
+                        $w.cachedErrorCount=if($row -and $null -ne $row.errors){@($row.errors).Count}else{0}
                         $w.cachedUnreadable=$false
+                        # Cache only successful reads so transient sharing/write races self-heal on the next pass.
+                        $w.lastFilePath=$file.FullName;$w.lastWriteTicks=$wt;$w.lastFileLength=$fl
                     }catch{
                         $w.cachedErrorCount=1
                         $w.cachedUnreadable=$true
                     }
-                    $w.lastFilePath=$file.FullName;$w.lastWriteTicks=$wt;$w.lastFileLength=$fl
                 }
                 $w.errorCount=$w.cachedErrorCount
                 if($w.cachedUnreadable){$w.state='unreadable-evidence'}
@@ -147,7 +157,8 @@ try {
         }
         $workerRows=@($workers.Values|ForEach-Object {@{name=$_.name;enabled=$_.enabled;backend=$_.backend;pid=if($_.process){$_.process.Id}else{$null};state=$_.state;errorCount=$_.errorCount;recentRestarts=$_.restarts.Count}})
         $sig=($workerRows|ConvertTo-Json -Compress -Depth 4)
-        if($sig -ne $lastRuntimeSig -or ($now - $lastRuntimeWrite).TotalSeconds -ge 10){
+        # Write at least every 4 seconds so the viewer's 10-second freshness window never expires between 4-second passes.
+        if($sig -ne $lastRuntimeSig -or ($now - $lastRuntimeWrite).TotalSeconds -ge 4){
             $runtime=@{time=$now.ToString('o');pid=$PID;runId=$runId;logRoot=$logRoot;workers=$workerRows}
             $temp=Join-Path $DataRoot 'runtime.tmp'
             [IO.File]::WriteAllText($temp,($runtime|ConvertTo-Json -Depth 5),$utf8)

@@ -84,6 +84,18 @@ pub fn run(options: &crate::Options, config: &Value) -> io::Result<()> {
         .ok_or_else(|| io::Error::other("Missing data root"))?;
     let stop = options.logs.join("STOP-EXTENDED");
     let mut count = 0;
+    // In continuous mode, allow staggered modules to emit their initial state before
+    // recording the first coverage heartbeat so restarts do not emit a false error row.
+    if options.samples == 0 {
+        let settle_until = Instant::now() + Duration::from_secs(12);
+        while Instant::now() < settle_until && !stop.exists() {
+            let preview = collect(data, config, &options.run_id, chrono::Local::now());
+            if preview["errors"].as_array().is_some_and(|e| e.is_empty()) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        }
+    }
     while !stop.exists() {
         let row = collect(data, config, &options.run_id, chrono::Local::now());
         crate::storage::append(

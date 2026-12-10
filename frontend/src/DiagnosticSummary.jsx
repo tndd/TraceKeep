@@ -79,7 +79,7 @@ export function DiagnosticSummary({onGo,onEvent,onInspect,onPick,eventChart,cpuC
    <Panel title="イベントと調査の入口" eyebrow="EVIDENCE TIMELINE" action={<button className="text-button" onClick={()=>onGo('events')}>全イベント <ArrowUpRightIcon/></button>}>
     {eventChart}
     <div className="legend"><span><i style={{background:'#ff8895'}}/>エラー</span><span><i style={{background:'#e8b76d'}}/>警告</span><span><i style={{background:'#69b5dc'}}/>情報・詳細</span><span>色＝最重大レベル · 濃淡＝件数</span></div>
-    <div className="evidence-entry-list">{errors.slice(0,10).map(e=><button key={e.recordId} onClick={()=>onEvent(e)}><time>{time(e.time)}</time><span className="dot red-dot"/><span><b>{e.provider.replace("Microsoft-Windows-","")} · {e.id}</b><small>{e.fields.find(f=>f.name==='MiniportName')?.value||e.provider} / 記録内容と前後のセンサー</small></span><ChevronRightIcon/></button>)}</div>
+    <div className="evidence-entry-list">{[...errors].reverse().slice(0,10).map(e=><button key={`${e.channel}:${e.recordId}:${e.time}`} onClick={()=>onEvent(e)}><time>{time(e.time)}</time><span className="dot red-dot"/><span><b>{e.provider.replace("Microsoft-Windows-","")} · {e.id}</b><small>{e.fields.find(f=>f.name==='MiniportName')?.value||e.provider} / 記録内容と前後のセンサー</small></span><ChevronRightIcon/></button>)}</div>
     <div className="data-note"><InformationCircleIcon/>PowerShellの反復記録は全イベントで表示。イベントの重大度だけで原因を判定しません。</div>
    </Panel>
    <Panel title="記録の取得状況" eyebrow="RECORDING COVERAGE" action={<Tag>期間内の実測</Tag>}>
